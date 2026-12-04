@@ -7,6 +7,7 @@ require "pathname"
 
 require "dependabot/dependency_graphers"
 require "dependabot/dependency_graphers/base"
+require "dependabot/experiments"
 require "dependabot/python/file_parser"
 require "dependabot/python/language_version_manager"
 require "dependabot/python/name_normaliser"
@@ -17,8 +18,9 @@ require "toml-rb"
 
 module Dependabot
   module Python
-    class DependencyGrapher < Dependabot::DependencyGraphers::Base
+    class DependencyGrapher < Dependabot::DependencyGraphers::Base # rubocop:disable Metrics/ClassLength
       require_relative "dependency_grapher/lockfile_generator"
+      require_relative "dependency_grapher/native_requirements_resolver"
       require_relative "dependency_grapher/requirements_layers"
 
       sig { override.returns(Dependabot::DependencyFile) }
@@ -67,6 +69,8 @@ module Dependabot
         # Graphs report what each manifest installs, and pip installs only what a `-c` target pins, not the rest of it.
         # Checked last, as the package manager is memoised and must see any generated lockfile.
         file_parser.options[:requirement_roots] = true if supports_layering?
+        # Always set, as scoped graphers share these options.
+        file_parser.options[:native_dependencies] = native_resolution&.dependencies || []
         super
       end
 
@@ -263,6 +267,35 @@ module Dependabot
       sig { override.params(dependency: Dependabot::Dependency).returns(String) }
       def purl_name_for(dependency)
         NameNormaliser.normalise(dependency.name)
+      end
+
+      sig { returns(T.nilable(NativeRequirementsResolver::Result)) }
+      def native_resolution
+        return @native_resolution if defined?(@native_resolution)
+
+        @native_resolution = T.let(
+          if resolve_natively?
+            NativeRequirementsResolver.new(
+              dependency_files: dependency_files,
+              credentials: file_parser.credentials,
+              requirements_file_result: RequirementsFileParser.new(dependency_files: dependency_files).parse,
+              language_version_manager: LanguageVersionManager.new(python_requirement_parser: python_requirement_parser)
+            ).resolve
+          end,
+          T.nilable(NativeRequirementsResolver::Result)
+        )
+      end
+
+      # Compiled pip-compile output already lists everything installed, and Pipenv and Poetry have their own locks.
+      sig { returns(T::Boolean) }
+      def resolve_natively?
+        return false unless Dependabot::Experiments.enabled?(:pip_dry_run_parser)
+        return false if pipfile || poetry_lock
+
+        requirement_files = dependency_files.select { |file| file.name.end_with?(".txt", ".in") }
+        requirement_files.any? && requirement_files.none? do |file|
+          pip_compile_file_matcher.lockfile_for_pip_compile_file?(file)
+        end
       end
 
       sig { returns(T::Hash[String, T::Array[String]]) }

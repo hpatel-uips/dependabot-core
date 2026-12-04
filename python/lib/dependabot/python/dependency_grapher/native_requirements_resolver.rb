@@ -6,6 +6,7 @@ require "pathname"
 require "sorbet-runtime"
 
 require "dependabot/credential"
+require "dependabot/dependency_graphers/base"
 require "dependabot/dependency"
 require "dependabot/dependency_file"
 require "dependabot/logger"
@@ -17,8 +18,8 @@ require "dependabot/python/requirements_file_parser"
 
 module Dependabot
   module Python
-    class FileParser < Dependabot::FileParsers::Base
-      # Resolves each requirements root with pip, so a parse can report what a root installs rather than only what
+    class DependencyGrapher < Dependabot::DependencyGraphers::Base
+      # Resolves each requirements root with pip, so a graph can report what a root installs rather than only what
       # its files declare. Roots pip can't resolve fall over to the static read.
       class NativeRequirementsResolver
         extend T::Sig
